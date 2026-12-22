@@ -1,0 +1,53 @@
+[package]
+name = "ppt_timer"
+version = "4.0.0"
+edition = "2024"
+description = "Cross-platform (macOS & Windows) always-on-top transparent presentation timer"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tray-icon = "0.28.0"
+global-hotkey = "0.11.0"
+rodio = "0.23.0"
+rfd = "0.18.0"
+display-info = "0.5.10"
+dark-light = "3.0.0"
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSApplication", "NSView", "NSResponder", "NSRunningApplication", "NSGraphics"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+eframe = "0.38.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[build-dependencies]
+winresource = "0.1"
