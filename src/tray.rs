@@ -63,6 +63,17 @@ impl TrayManager {
         }
     }
 
+    pub fn build_context_menu(
+        &mut self,
+        config: &AppConfig,
+        i18n: &I18n,
+        monitors: &[MonitorRect],
+        is_hidden: bool,
+    ) -> Menu {
+        // Keep existing tray IDs valid and add/overwrite for the context menu
+        build_menu(config, i18n, monitors, is_hidden, &mut self.id_map)
+    }
+
     pub fn action_for(&self, id: &MenuId) -> Option<MenuAction> {
         self.id_map.get(id).copied()
     }

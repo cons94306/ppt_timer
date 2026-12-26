@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 use tray::{MenuAction, TrayManager};
 use tray_icon::menu::MenuEvent;
 use ui_settings::{
-    show_context_menu_viewport, show_custom_time_viewport, show_settings_viewport,
-    ContextMenuState, CustomTimeState, SettingsWindowState,
+    show_custom_time_viewport, show_settings_viewport, CustomTimeState, SettingsWindowState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +63,6 @@ struct PptTimerApp {
 
     settings_win: SettingsWindowState,
     custom_time_win: CustomTimeState,
-    context_menu: ContextMenuState,
 
     running_flag: Arc<AtomicBool>,
     event_rx: mpsc::Receiver<WakeEvent>,
@@ -149,7 +147,6 @@ impl PptTimerApp {
             was_dragging: false,
             settings_win: SettingsWindowState::closed(),
             custom_time_win: CustomTimeState::closed(),
-            context_menu: ContextMenuState::closed(),
             running_flag,
             event_rx,
         }
@@ -474,17 +471,6 @@ impl eframe::App for PptTimerApp {
             }
         }
 
-        if let Some(action) = show_context_menu_viewport(
-            &ctx,
-            &mut self.context_menu,
-            &self.config,
-            &self.i18n,
-            &self.monitors,
-            self.is_hidden,
-        ) {
-            self.handle_menu_action(action, &ctx, frame);
-        }
-
         if let Some(custom_secs) = show_custom_time_viewport(
             &ctx,
             &mut self.custom_time_win,
@@ -586,16 +572,15 @@ impl eframe::App for PptTimerApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
-                // Right-click non-blocking floating context menu
+                // Right-click native OS context menu
                 if resp.secondary_clicked() {
-                    let screen_pos = ctx
-                        .input(|i| {
-                            let outer = i.viewport().outer_rect?;
-                            let ptr = i.pointer.interact_pos().or_else(|| i.pointer.hover_pos())?;
-                            Some(egui::pos2(outer.min.x + ptr.x, outer.min.y + ptr.y))
-                        })
-                        .unwrap_or_else(|| egui::pos2(rect.left(), rect.bottom()));
-                    self.context_menu.open_at(screen_pos);
+                    let menu = self.tray.build_context_menu(
+                        &self.config,
+                        &self.i18n,
+                        &self.monitors,
+                        self.is_hidden,
+                    );
+                    platform::show_native_context_menu(frame, &menu);
                 }
             });
 

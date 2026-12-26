@@ -32,9 +32,9 @@ Grab the latest build from the [Releases page](https://github.com/cons94306/ppt_
 * **🖥️ Native macOS & Windows Support**
   * **macOS**: Standalone `PPT Timer.app` bundle configured with `NSWindow` (`NSPopUpMenuWindowLevel - 1`, `CanJoinAllSpaces`, `FullScreenAuxiliary`) to float reliably over fullscreen Keynote / PowerPoint presentations, with optional Dock icon toggle.
   * **Windows**: Uses the `glow` rendering backend with Win32 `CreateRoundRectRgn` clipping for clean rounded transparency—no drop shadow, no top white line, and no black corners. Automatically scales monitor bounds for high-DPI displays so the timer stays on-screen.
-* **🔄 Non-Blocking Context Menu & Live Countdown**
-  * The right-click menu on the timer is rendered as a **non-blocking floating viewport**, so the countdown keeps updating smoothly while the menu or Settings window is open on both macOS and Windows.
-  * Includes a native system tray / menu bar icon for quick access.
+* **📋 Native OS Context Menu & Live Countdown**
+  * Both the timer right-click menu and the tray / menu bar menu use **native OS menus** so they look and behave seamlessly on macOS and Windows.
+  * A lightweight background ticker keeps the countdown updating smoothly while the **Settings** window is open. While a native modal context menu is displayed, the OS briefly pauses redraws, but monotonic `Instant` tracking keeps counting accurately in the background and catches up immediately when dismissed.
 * **🔤 Embedded Google Noto Sans Font**
   * Ships with `NotoSans-Bold` / `NotoSans-Regular` built in for crisp digits with an **unslashed `0`** on both platforms—no system font installation required. Custom font names or font file paths are also supported.
 * **🎨 Customizable Appearance**
