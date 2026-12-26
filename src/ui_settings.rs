@@ -1,8 +1,13 @@
 use crate::audio::SoundPlayer;
-use crate::config::{format_hex_color, parse_hex_color, AppConfig, ProfileConfig, ThemeMode};
+use crate::config::{
+    format_hex_color, parse_hex_color, AppConfig, PositionMode, ProfileConfig, ThemeMode,
+};
 use crate::i18n::I18n;
+use crate::platform::{self, MonitorRect};
+use crate::tray::MenuAction;
 use eframe::egui;
 use std::path::Path;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -90,6 +95,276 @@ pub fn resolve_visuals(mode: ThemeMode) -> egui::Visuals {
     }
 }
 
+pub struct ContextMenuState {
+    pub open: bool,
+    pub pos: egui::Pos2,
+    pub opened_at: Instant,
+    pub seen_focus: bool,
+    pub elevated: bool,
+    pub expand_position: bool,
+    pub expand_profiles: bool,
+}
+
+impl ContextMenuState {
+    pub fn closed() -> Self {
+        Self {
+            open: false,
+            pos: egui::pos2(100.0, 100.0),
+            opened_at: Instant::now(),
+            seen_focus: false,
+            elevated: false,
+            expand_position: false,
+            expand_profiles: false,
+        }
+    }
+
+    pub fn open_at(&mut self, pos: egui::Pos2) {
+        self.open = true;
+        self.pos = pos;
+        self.opened_at = Instant::now();
+        self.seen_focus = false;
+        self.elevated = false;
+        self.expand_position = false;
+        self.expand_profiles = false;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.seen_focus = false;
+        self.elevated = false;
+    }
+}
+
+/// Renders a non-blocking floating context menu viewport so the countdown overlay
+/// keeps updating smoothly while the menu is open on both macOS and Windows.
+pub fn show_context_menu_viewport(
+    ctx: &egui::Context,
+    state: &mut ContextMenuState,
+    config: &AppConfig,
+    i18n: &I18n,
+    monitors: &[MonitorRect],
+    is_hidden: bool,
+) -> Option<MenuAction> {
+    if !state.open {
+        return None;
+    }
+
+    let menu_w = 230.0_f32;
+    let base_h = 285.0_f32;
+    let pos_extra = if state.expand_position {
+        4.0 * 24.0 + if monitors.len() > 1 {
+            8.0 + monitors.len() as f32 * 24.0
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let prof_extra = if state.expand_profiles {
+        config.profiles.len() as f32 * 24.0
+    } else {
+        0.0
+    };
+    let menu_h = (base_h + pos_extra + prof_extra).min(560.0);
+    let (clamped_x, clamped_y) = platform::clamp_popup_position(state.pos.x, state.pos.y, menu_w, menu_h);
+
+    let title = "PPT Timer Menu";
+    let viewport_id = egui::ViewportId::from_hash_of("ppt_timer_context_menu");
+    let builder = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_decorations(false)
+        .with_always_on_top()
+        .with_active(true)
+        .with_resizable(false)
+        .with_transparent(false)
+        .with_has_shadow(true)
+        .with_inner_size([menu_w, menu_h])
+        .with_position([clamped_x, clamped_y]);
+
+    let mut chosen: Option<MenuAction> = None;
+    let mut should_close = false;
+
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        let visuals = resolve_visuals(config.general.theme_mode);
+        let panel_fill = visuals.panel_fill;
+        let stroke_color = visuals.widgets.noninteractive.bg_stroke.color;
+        ui.ctx().set_visuals(visuals);
+
+        // Keep dynamic height / position in sync when expanding submenus
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(menu_w, menu_h)));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(clamped_x, clamped_y)));
+
+        if !state.elevated {
+            state.elevated = platform::elevate_popup_window(title);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        let (focused, esc, close_req) = ui.ctx().input(|i| {
+            (
+                i.viewport().focused.unwrap_or(false),
+                i.key_pressed(egui::Key::Escape),
+                i.viewport().close_requested(),
+            )
+        });
+        if focused {
+            state.seen_focus = true;
+        }
+        if esc
+            || close_req
+            || (state.seen_focus
+                && !focused
+                && state.opened_at.elapsed() > std::time::Duration::from_millis(120))
+        {
+            should_close = true;
+            return;
+        }
+
+        let frame = egui::Frame::central_panel(ui.style())
+            .fill(panel_fill)
+            .stroke(egui::Stroke::new(1.0, stroke_color))
+            .inner_margin(egui::Margin::symmetric(6, 6));
+
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().button_padding = egui::vec2(10.0, 4.0);
+
+                    if menu_row(ui, i18n.t("start")) {
+                        chosen = Some(MenuAction::Start);
+                    }
+                    if menu_row(ui, i18n.t("pause")) {
+                        chosen = Some(MenuAction::Pause);
+                    }
+                    if menu_row(ui, i18n.t("reset")) {
+                        chosen = Some(MenuAction::Reset);
+                    }
+                    if menu_row(ui, i18n.t("custom_time")) {
+                        chosen = Some(MenuAction::CustomTime);
+                    }
+
+                    ui.separator();
+
+                    let vis_label = if is_hidden {
+                        i18n.t("show_timer")
+                    } else {
+                        i18n.t("hide_timer")
+                    };
+                    if menu_row(ui, vis_label) {
+                        chosen = Some(MenuAction::ToggleVisibility);
+                    }
+
+                    ui.separator();
+
+                    let pos_arrow = if state.expand_position { "▾" } else { "▸" };
+                    if menu_row(ui, &format!("{pos_arrow} {}", i18n.t("position"))) {
+                        state.expand_position = !state.expand_position;
+                    }
+                    if state.expand_position {
+                        let current_pos = config.status.position;
+                        let pos_options = [
+                            (i18n.t("pos_tl"), PositionMode::TopLeft),
+                            (i18n.t("pos_tr"), PositionMode::TopRight),
+                            (i18n.t("pos_bl"), PositionMode::BottomLeft),
+                            (i18n.t("pos_br"), PositionMode::BottomRight),
+                        ];
+                        for (label, mode) in pos_options {
+                            let mark = if current_pos.code() == mode.code() {
+                                "✓"
+                            } else {
+                                " "
+                            };
+                            if menu_row(ui, &format!("   {mark} {label}")) {
+                                chosen = Some(MenuAction::SetPosition(mode));
+                            }
+                        }
+                        if monitors.len() > 1 {
+                            ui.add_space(2.0);
+                            for m in monitors {
+                                let mark = if config.status.last_monitor == m.index {
+                                    "✓"
+                                } else {
+                                    " "
+                                };
+                                let label = format!(
+                                    "   {mark} {} {}: {} ({}x{})",
+                                    i18n.t("monitor"),
+                                    m.index + 1,
+                                    m.name,
+                                    m.width,
+                                    m.height
+                                );
+                                if menu_row(ui, &label) {
+                                    chosen = Some(MenuAction::SetMonitor(m.index));
+                                }
+                            }
+                        }
+                    }
+
+                    let prof_arrow = if state.expand_profiles { "▾" } else { "▸" };
+                    if menu_row(ui, &format!("{prof_arrow} {}", i18n.t("profiles"))) {
+                        state.expand_profiles = !state.expand_profiles;
+                    }
+                    if state.expand_profiles {
+                        for (idx, p) in config.profiles.iter().enumerate() {
+                            let mark = if idx == config.status.last_profile_index {
+                                "✓"
+                            } else {
+                                " "
+                            };
+                            let mins = p.duration_secs / 60;
+                            let secs = p.duration_secs % 60;
+                            let time_tag = if secs == 0 {
+                                format!("{}m", mins)
+                            } else {
+                                format!("{:02}:{:02}", mins, secs)
+                            };
+                            if menu_row(ui, &format!("   {mark} {} ({time_tag})", p.name)) {
+                                chosen = Some(MenuAction::SelectProfile(idx));
+                            }
+                        }
+                    }
+
+                    ui.separator();
+
+                    if menu_row(ui, i18n.t("settings")) {
+                        chosen = Some(MenuAction::OpenSettings);
+                    }
+                    if menu_row(ui, i18n.t("reload")) {
+                        chosen = Some(MenuAction::ReloadConfig);
+                    }
+
+                    ui.separator();
+
+                    if menu_row(ui, i18n.t("quit")) {
+                        chosen = Some(MenuAction::Quit);
+                    }
+                });
+        });
+    });
+
+    if chosen.is_some() || should_close {
+        state.close();
+    }
+
+    chosen
+}
+
+fn menu_row(ui: &mut egui::Ui, label: &str) -> bool {
+    let w = ui.available_width();
+    ui.add_sized(
+        [w, 22.0],
+        egui::Button::new(label)
+            .frame(false)
+            .truncate()
+            .wrap_mode(egui::TextWrapMode::Truncate),
+    )
+    .clicked()
+}
+
 /// Renders the Settings window as an independent OS viewport.
 /// Returns `Some(updated_config)` if the user clicked Save.
 pub fn show_settings_viewport(
@@ -109,8 +384,8 @@ pub fn show_settings_viewport(
     let viewport_id = egui::ViewportId::from_hash_of("ppt_timer_settings");
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size([620.0, 540.0])
-        .with_min_inner_size([540.0, 460.0])
+        .with_inner_size([740.0, 680.0])
+        .with_min_inner_size([660.0, 580.0])
         .with_transparent(false)
         .with_resizable(true);
 
@@ -129,92 +404,132 @@ pub fn show_settings_viewport(
             }
         }
 
-        let frame = egui::Frame::central_panel(ui.style()).fill(panel_fill);
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            // Profile bar
-            ui.horizontal(|ui| {
-                ui.label(format!("{}:", i18n.t("profiles")));
-                let current_name = state
-                    .draft
-                    .profiles
-                    .get(state.selected_profile)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+        let bar_frame = egui::Frame::side_top_panel(ui.style())
+            .fill(panel_fill)
+            .inner_margin(egui::Margin::symmetric(14, 10));
 
-                egui::ComboBox::from_id_salt("profile_selector")
-                    .selected_text(current_name)
-                    .width(200.0)
-                    .show_ui(ui, |ui| {
-                        for (idx, p) in state.draft.profiles.iter().enumerate() {
-                            ui.selectable_value(&mut state.selected_profile, idx, &p.name);
-                        }
-                    });
-
-                if ui.button(format!("+ {}", i18n.t("add_profile"))).clicked() {
-                    let new_name = format!(
-                        "{} {}",
-                        i18n.t("new_profile_default"),
-                        state.draft.profiles.len() + 1
-                    );
-                    state
+        egui::Panel::top("settings_header")
+            .frame(bar_frame)
+            .show(ui, |ui| {
+                // Profile bar
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{}:", i18n.t("profiles")));
+                    let current_name = state
                         .draft
                         .profiles
-                        .push(ProfileConfig::with_name_and_duration(&new_name, 300));
-                    state.selected_profile = state.draft.profiles.len() - 1;
-                }
+                        .get(state.selected_profile)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
 
-                let can_delete = state.draft.profiles.len() > 1;
-                if ui
-                    .add_enabled(can_delete, egui::Button::new(format!("- {}", i18n.t("delete_profile"))))
-                    .clicked()
-                {
-                    state.draft.profiles.remove(state.selected_profile);
-                    if state.selected_profile >= state.draft.profiles.len() {
+                    egui::ComboBox::from_id_salt("profile_selector")
+                        .selected_text(current_name)
+                        .width(190.0)
+                        .show_ui(ui, |ui| {
+                            for (idx, p) in state.draft.profiles.iter().enumerate() {
+                                ui.selectable_value(&mut state.selected_profile, idx, &p.name);
+                            }
+                        });
+
+                    if ui.button(format!("+ {}", i18n.t("add_profile"))).clicked() {
+                        let new_name = format!(
+                            "{} {}",
+                            i18n.t("new_profile_default"),
+                            state.draft.profiles.len() + 1
+                        );
+                        state
+                            .draft
+                            .profiles
+                            .push(ProfileConfig::with_name_and_duration(&new_name, 300));
                         state.selected_profile = state.draft.profiles.len() - 1;
                     }
-                    if state.draft.status.last_profile_index >= state.draft.profiles.len() {
-                        state.draft.status.last_profile_index = 0;
+
+                    let can_delete = state.draft.profiles.len() > 1;
+                    if ui
+                        .add_enabled(
+                            can_delete,
+                            egui::Button::new(format!("- {}", i18n.t("delete_profile"))),
+                        )
+                        .clicked()
+                    {
+                        state.draft.profiles.remove(state.selected_profile);
+                        if state.selected_profile >= state.draft.profiles.len() {
+                            state.selected_profile = state.draft.profiles.len() - 1;
+                        }
+                        if state.draft.status.last_profile_index >= state.draft.profiles.len() {
+                            state.draft.status.last_profile_index = 0;
+                        }
                     }
-                }
 
-                if ui
-                    .add_enabled(state.selected_profile > 0, egui::Button::new(i18n.t("move_up")))
-                    .clicked()
-                {
-                    let idx = state.selected_profile;
-                    state.draft.profiles.swap(idx, idx - 1);
-                    state.selected_profile -= 1;
-                }
+                    if ui
+                        .add_enabled(
+                            state.selected_profile > 0,
+                            egui::Button::new(i18n.t("move_up")),
+                        )
+                        .clicked()
+                    {
+                        let idx = state.selected_profile;
+                        state.draft.profiles.swap(idx, idx - 1);
+                        state.selected_profile -= 1;
+                    }
 
-                if ui
-                    .add_enabled(
-                        state.selected_profile + 1 < state.draft.profiles.len(),
-                        egui::Button::new(i18n.t("move_down")),
-                    )
-                    .clicked()
-                {
-                    let idx = state.selected_profile;
-                    state.draft.profiles.swap(idx, idx + 1);
-                    state.selected_profile += 1;
-                }
+                    if ui
+                        .add_enabled(
+                            state.selected_profile + 1 < state.draft.profiles.len(),
+                            egui::Button::new(i18n.t("move_down")),
+                        )
+                        .clicked()
+                    {
+                        let idx = state.selected_profile;
+                        state.draft.profiles.swap(idx, idx + 1);
+                        state.selected_profile += 1;
+                    }
+                });
+
+                ui.add_space(6.0);
+
+                // Tabs
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut state.active_tab, SettingsTab::General, i18n.t("tab_general"));
+                    ui.selectable_value(&mut state.active_tab, SettingsTab::Appearance, i18n.t("tab_appearance"));
+                    ui.selectable_value(&mut state.active_tab, SettingsTab::Alert, i18n.t("tab_alert"));
+                    ui.selectable_value(&mut state.active_tab, SettingsTab::Hotkey, i18n.t("tab_hotkey"));
+                    ui.selectable_value(&mut state.active_tab, SettingsTab::About, i18n.t("tab_about"));
+                });
             });
 
-            ui.add_space(6.0);
-
-            // Tabs
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.active_tab, SettingsTab::General, i18n.t("tab_general"));
-                ui.selectable_value(&mut state.active_tab, SettingsTab::Appearance, i18n.t("tab_appearance"));
-                ui.selectable_value(&mut state.active_tab, SettingsTab::Alert, i18n.t("tab_alert"));
-                ui.selectable_value(&mut state.active_tab, SettingsTab::Hotkey, i18n.t("tab_hotkey"));
-                ui.selectable_value(&mut state.active_tab, SettingsTab::About, i18n.t("tab_about"));
+        egui::Panel::bottom("settings_footer")
+            .frame(bar_frame)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(msg) = &state.saved_toast {
+                        ui.colored_label(egui::Color32::from_rgb(34, 197, 94), msg);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(i18n.t("close")).clicked() {
+                            if state.has_unsaved_changes() {
+                                state.confirm_close = true;
+                            } else {
+                                state.open = false;
+                            }
+                        }
+                        if ui.button(i18n.t("save")).clicked() {
+                            state.draft.status.last_profile_index = state.selected_profile;
+                            state.original = state.draft.clone();
+                            saved_config = Some(state.draft.clone());
+                            state.saved_toast = Some(i18n.t("saved_success").to_string());
+                        }
+                    });
+                });
             });
-            ui.separator();
 
+        let body_frame = egui::Frame::central_panel(ui.style())
+            .fill(panel_fill)
+            .inner_margin(egui::Margin::symmetric(16, 12));
+
+        egui::CentralPanel::default().frame(body_frame).show(ui, |ui| {
             egui::ScrollArea::vertical()
-                .max_height(ui.available_height() - 48.0)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(6.0);
                     match state.active_tab {
                         SettingsTab::General => render_general_tab(ui, state, i18n),
                         SettingsTab::Appearance => render_appearance_tab(ui, state, i18n),
@@ -232,28 +547,6 @@ pub fn show_settings_viewport(
                         }
                     }
                 });
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                if let Some(msg) = &state.saved_toast {
-                    ui.colored_label(egui::Color32::from_rgb(34, 197, 94), msg);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(i18n.t("close")).clicked() {
-                        if state.has_unsaved_changes() {
-                            state.confirm_close = true;
-                        } else {
-                            state.open = false;
-                        }
-                    }
-                    if ui.button(i18n.t("save")).clicked() {
-                        state.draft.status.last_profile_index = state.selected_profile;
-                        state.original = state.draft.clone();
-                        saved_config = Some(state.draft.clone());
-                        state.saved_toast = Some(i18n.t("saved_success").to_string());
-                    }
-                });
-            });
 
             if state.confirm_close {
                 egui::Window::new(i18n.t("unsaved_title"))
@@ -531,7 +824,7 @@ fn sound_file_row(
     sound: &mut SoundPlayer,
 ) {
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(path_str).desired_width(170.0));
+        ui.add(egui::TextEdit::singleline(path_str).desired_width(230.0));
         if ui.button(i18n.t("browse")).clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Audio", &["wav", "mp3", "ogg", "flac"])

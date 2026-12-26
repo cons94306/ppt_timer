@@ -4,7 +4,6 @@ use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::Path;
 use std::sync::Arc;
-use tray_icon::menu::ContextMenu;
 
 #[derive(Debug, Clone)]
 pub struct MonitorRect {
@@ -215,21 +214,56 @@ pub fn configure_overlay_window(
     }
 }
 
-/// Show native OS context menu at cursor (never clipped by small overlay window bounds).
-pub fn show_native_context_menu(frame: &eframe::Frame, menu: &dyn ContextMenu) {
-    let Ok(wh) = frame.window_handle() else {
-        return;
-    };
-    match wh.as_raw() {
-        #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(appkit) => unsafe {
-            let _ = menu.show_context_menu_for_nsview(appkit.ns_view.as_ptr(), None);
-        },
-        #[cfg(target_os = "windows")]
-        RawWindowHandle::Win32(win32) => unsafe {
-            let _ = menu.show_context_menu_for_hwnd(win32.hwnd.get(), None);
-        },
-        _ => {}
+/// Clamp a floating popup menu inside the monitor containing `(x, y)` (or the primary monitor).
+pub fn clamp_popup_position(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    let monitors = get_monitors();
+    let m = monitors
+        .iter()
+        .find(|m| {
+            let mx = m.x as f32;
+            let my = m.y as f32;
+            x >= mx && x <= mx + m.width as f32 && y >= my && y <= my + m.height as f32
+        })
+        .or_else(|| monitors.first())
+        .expect("at least one monitor");
+
+    let pad = 4.0_f32;
+    let mx = m.x as f32;
+    let my = m.y as f32;
+    let max_x = (mx + m.width as f32 - w - pad).max(mx + pad);
+    let max_y = (my + m.height as f32 - h - pad).max(my + pad);
+    (x.clamp(mx + pad, max_x), y.clamp(my + pad, max_y))
+}
+
+/// Elevate the non-blocking right-click context menu window above the overlay timer on macOS.
+/// Returns `true` if the window was found and configured.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub fn elevate_popup_window(title: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSApplication, NSPopUpMenuWindowLevel, NSWindowCollectionBehavior};
+        use objc2_foundation::MainThreadMarker;
+
+        if let Some(mtm) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            for win in app.windows().iter() {
+                if win.title().to_string() == title {
+                    win.setLevel(NSPopUpMenuWindowLevel);
+                    win.setCollectionBehavior(
+                        NSWindowCollectionBehavior::CanJoinAllSpaces
+                            | NSWindowCollectionBehavior::FullScreenAuxiliary
+                            | NSWindowCollectionBehavior::Stationary,
+                    );
+                    win.makeKeyAndOrderFront(None);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
     }
 }
 
