@@ -227,26 +227,21 @@ pub fn show_context_menu_viewport(
             return;
         }
 
-        // Native menu container style
+        // Native macOS frosted glass menu container style (borderless, translucent)
+        #[cfg(target_os = "macos")]
+        let frame_fill = egui::Color32::TRANSPARENT;
+        #[cfg(not(target_os = "macos"))]
         let frame_fill = if is_dark {
-            egui::Color32::from_rgba_premultiplied(32, 32, 32, 248)
+            egui::Color32::from_rgba_premultiplied(36, 36, 38, 232)
         } else {
-            egui::Color32::from_rgba_premultiplied(248, 248, 248, 248)
+            egui::Color32::from_rgba_premultiplied(246, 246, 248, 238)
         };
-        let frame_stroke = egui::Stroke::new(
-            1.0,
-            if is_dark {
-                egui::Color32::from_rgba_premultiplied(255, 255, 255, 32)
-            } else {
-                egui::Color32::from_rgba_premultiplied(0, 0, 0, 36)
-            },
-        );
 
         let frame = egui::Frame::central_panel(ui.style())
             .fill(frame_fill)
-            .stroke(frame_stroke)
-            .corner_radius(egui::CornerRadius::same(7))
-            .inner_margin(egui::Margin::symmetric(3, 4));
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(4, 5));
 
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -388,16 +383,16 @@ fn menu_separator(ui: &mut egui::Ui, is_dark: bool) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 7.0), egui::Sense::hover());
     let stroke_color = if is_dark {
-        egui::Color32::from_rgba_premultiplied(255, 255, 255, 24)
+        egui::Color32::from_rgba_premultiplied(255, 255, 255, 20)
     } else {
-        egui::Color32::from_rgba_premultiplied(0, 0, 0, 26)
+        egui::Color32::from_rgba_premultiplied(0, 0, 0, 22)
     };
     ui.painter().line_segment(
         [
-            egui::pos2(rect.min.x + 6.0, rect.center().y),
-            egui::pos2(rect.max.x - 6.0, rect.center().y),
+            egui::pos2(rect.min.x + 10.0, rect.center().y),
+            egui::pos2(rect.max.x - 10.0, rect.center().y),
         ],
-        egui::Stroke::new(1.0, stroke_color),
+        egui::Stroke::new(0.5, stroke_color),
     );
 }
 
@@ -420,10 +415,10 @@ fn menu_row(
                 let highlight_color = if is_dark {
                     egui::Color32::from_rgb(10, 132, 255)
                 } else {
-                    egui::Color32::from_rgb(0, 114, 240)
+                    egui::Color32::from_rgb(36, 126, 255)
                 };
-                let highlight_rect = rect.shrink2(egui::vec2(2.0, 0.0));
-                ui.painter().rect_filled(highlight_rect, 4.0, highlight_color);
+                let highlight_rect = rect.shrink2(egui::vec2(3.0, 0.0));
+                ui.painter().rect_filled(highlight_rect, 5.0, highlight_color);
             }
 
             let text_color = if is_hovered {
