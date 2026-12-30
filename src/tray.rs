@@ -1,9 +1,135 @@
 use crate::config::{AppConfig, PositionMode};
 use crate::i18n::I18n;
 use crate::platform::MonitorRect;
+use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+thread_local! {
+    static TRAY_ICON_HANDLE: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+    static LAST_TRAY_TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Debug)]
+pub struct TraySyncSnapshot {
+    pub enabled: bool,
+    pub is_stopwatch: bool,
+    pub state: u8, // 0 = Stopped, 1 = Running, 2 = Paused
+    pub target_instant: Option<Instant>,
+    pub paused_remaining: Duration,
+    pub paused_overtime: Option<Duration>,
+}
+
+impl Default for TraySyncSnapshot {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            is_stopwatch: false,
+            state: 0,
+            target_instant: None,
+            paused_remaining: Duration::ZERO,
+            paused_overtime: None,
+        }
+    }
+}
+
+pub fn format_tray_status(snap: &TraySyncSnapshot) -> Option<String> {
+    if !snap.enabled {
+        return None;
+    }
+    if snap.is_stopwatch {
+        return match snap.state {
+            0 => None,
+            1 => {
+                let now = Instant::now();
+                let start = snap.target_instant.unwrap_or(now);
+                let elapsed = now.saturating_duration_since(start).as_secs();
+                Some(format!("{:02}:{:02}", elapsed / 60, elapsed % 60))
+            }
+            2 => {
+                let elapsed = snap.paused_remaining.as_secs();
+                Some(format!("⏸ {:02}:{:02}", elapsed / 60, elapsed % 60))
+            }
+            _ => None,
+        };
+    }
+    match snap.state {
+        0 => None,
+        1 => {
+            let now = Instant::now();
+            let target = snap.target_instant.unwrap_or(now);
+            if target > now {
+                let display_secs = target.duration_since(now).as_secs_f64().ceil() as u64;
+                Some(format!("{:02}:{:02}", display_secs / 60, display_secs % 60))
+            } else {
+                let over_secs = now.duration_since(target).as_secs();
+                Some(format!("+{:02}:{:02}", over_secs / 60, over_secs % 60))
+            }
+        }
+        2 => {
+            if let Some(over) = snap.paused_overtime {
+                let over_secs = over.as_secs();
+                Some(format!("⏸ +{:02}:{:02}", over_secs / 60, over_secs % 60))
+            } else {
+                let display_secs = snap.paused_remaining.as_secs_f64().ceil() as u64;
+                Some(format!("⏸ {:02}:{:02}", display_secs / 60, display_secs % 60))
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn apply_tray_status_text(text: Option<&str>) {
+    let changed = LAST_TRAY_TEXT.with(|last| {
+        let mut last_ref = last.borrow_mut();
+        if last_ref.as_deref() == text {
+            false
+        } else {
+            *last_ref = text.map(|s| s.to_string());
+            true
+        }
+    });
+    if !changed {
+        return;
+    }
+
+    TRAY_ICON_HANDLE.with(|cell| {
+        if let Some(tray) = cell.borrow().as_ref() {
+            let tooltip = match text {
+                Some(t) => format!("PPT Timer - {}", t),
+                None => "PPT Timer".to_string(),
+            };
+            let _ = tray.set_tooltip(Some(tooltip));
+            #[cfg(target_os = "macos")]
+            let _ = tray.set_title(text);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn start_macos_tray_timer(snapshot: Arc<Mutex<TraySyncSnapshot>>) {
+    use block2::RcBlock;
+    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+    use std::ptr::NonNull;
+
+    let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+        if let Ok(snap) = snapshot.lock() {
+            let text = format_tray_status(&snap);
+            drop(snap);
+            apply_tray_status_text(text.as_deref());
+        }
+    });
+
+    unsafe {
+        let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.2, true, &block);
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        std::mem::forget(timer);
+    }
+}
 
 const EMBEDDED_ICO: &[u8] = include_bytes!("../app_icon.ico");
 
@@ -23,7 +149,6 @@ pub enum MenuAction {
 }
 
 pub struct TrayManager {
-    pub tray_icon: Option<TrayIcon>,
     pub id_map: HashMap<MenuId, MenuAction>,
 }
 
@@ -38,15 +163,27 @@ impl TrayManager {
         let menu = build_menu(config, i18n, monitors, is_hidden, &mut id_map);
 
         let icon = load_tray_icon();
-        let mut builder = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+        #[cfg(target_os = "macos")]
+        let builder = TrayIconBuilder::new()
+            .with_menu_on_left_click(false)
+            .with_menu_on_right_click(false)
             .with_tooltip("PPT Timer");
+        #[cfg(not(target_os = "macos"))]
+        let builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(true)
+            .with_menu_on_right_click(true)
+            .with_tooltip("PPT Timer");
+        let mut builder = builder;
         if let Some(ic) = icon {
             builder = builder.with_icon(ic);
         }
 
         let tray_icon = builder.build().ok();
-        Self { tray_icon, id_map }
+        TRAY_ICON_HANDLE.with(|cell| {
+            *cell.borrow_mut() = tray_icon;
+        });
+        Self { id_map }
     }
 
     pub fn rebuild_menu(
@@ -58,11 +195,14 @@ impl TrayManager {
     ) {
         self.id_map.clear();
         let menu = build_menu(config, i18n, monitors, is_hidden, &mut self.id_map);
-        if let Some(tray) = &self.tray_icon {
-            tray.set_menu(Some(Box::new(menu)));
-        }
+        TRAY_ICON_HANDLE.with(|cell| {
+            if let Some(tray) = cell.borrow().as_ref() {
+                tray.set_menu(Some(Box::new(menu)));
+            }
+        });
     }
 
+    #[allow(dead_code)]
     pub fn build_context_menu(
         &mut self,
         config: &AppConfig,
@@ -76,6 +216,10 @@ impl TrayManager {
 
     pub fn action_for(&self, id: &MenuId) -> Option<MenuAction> {
         self.id_map.get(id).copied()
+    }
+
+    pub fn update_status_text(&self, text: Option<&str>) {
+        apply_tray_status_text(text);
     }
 }
 
@@ -144,12 +288,16 @@ fn build_menu(
     let prof_sub = Submenu::new(i18n.t("profiles"), true);
     for (idx, p) in config.profiles.iter().enumerate() {
         let checked = idx == config.status.last_profile_index;
-        let mins = p.duration_secs / 60;
-        let secs = p.duration_secs % 60;
-        let label = if secs == 0 {
-            format!("{} ({}m)", p.name, mins)
+        let label = if p.timer_mode == crate::config::TimerMode::Stopwatch {
+            format!("{} (⏱)", p.name)
         } else {
-            format!("{} ({:02}:{:02})", p.name, mins, secs)
+            let mins = p.duration_secs / 60;
+            let secs = p.duration_secs % 60;
+            if secs == 0 {
+                format!("{} ({}m)", p.name, mins)
+            } else {
+                format!("{} ({:02}:{:02})", p.name, mins, secs)
+            }
         };
         let item = CheckMenuItem::new(&label, true, checked, None);
         id_map.insert(item.id().clone(), MenuAction::SelectProfile(idx));
@@ -175,7 +323,22 @@ fn load_tray_icon() -> Option<Icon> {
 
 pub fn load_window_icon() -> Option<eframe::egui::IconData> {
     let img = image::load_from_memory(EMBEDDED_ICO).ok()?;
-    let rgba = img.resize(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
+    #[cfg(target_os = "macos")]
+    let rgba = {
+        // Match Apple HIG icon grid (~78% foreground centered on transparent canvas)
+        let mut canvas = image::RgbaImage::new(64, 64);
+        let inner = img
+            .resize(50, 50, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let ox = (64 - inner.width()) / 2;
+        let oy = (64 - inner.height()) / 2;
+        image::imageops::overlay(&mut canvas, &inner, ox as i64, oy as i64);
+        canvas
+    };
+    #[cfg(not(target_os = "macos"))]
+    let rgba = img
+        .resize(64, 64, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(eframe::egui::IconData {
         rgba: rgba.into_raw(),

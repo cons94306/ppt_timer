@@ -98,17 +98,21 @@ fn parse_hotkey_flexible(raw: &str) -> Option<HotKey> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(hk) = HotKey::from_str(trimmed) {
-        return Some(hk);
-    }
     let parts: Vec<String> = trimmed
         .split('+')
         .map(|p| {
             let low = p.trim().to_ascii_lowercase();
             match low.as_str() {
-                "cmd" | "command" | "win" | "meta" => "super".to_string(),
+                "mod" | "primary" | "cmdorctrl" | "cmdorcontrol" => {
+                    if cfg!(target_os = "macos") {
+                        "super".to_string()
+                    } else {
+                        "control".to_string()
+                    }
+                }
+                "cmd" | "command" | "win" | "meta" | "super" => "super".to_string(),
                 "ctrl" | "control" => "control".to_string(),
-                "opt" | "option" => "alt".to_string(),
+                "opt" | "option" | "alt" => "alt".to_string(),
                 s if s.len() == 1 && s.chars().all(|c| c.is_ascii_alphabetic()) => {
                     format!("Key{}", s.to_ascii_uppercase())
                 }
@@ -119,7 +123,56 @@ fn parse_hotkey_flexible(raw: &str) -> Option<HotKey> {
             }
         })
         .collect();
-    HotKey::from_str(&parts.join("+")).ok()
+    HotKey::from_str(&parts.join("+"))
+        .ok()
+        .or_else(|| HotKey::from_str(trimmed).ok())
+}
+
+/// Format a hotkey string for human-friendly display on the current OS.
+/// e.g. `Mod+Shift+K` -> `⌘⇧K` on macOS, `Ctrl+Shift+K` on Windows.
+pub fn format_hotkey_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let is_mac = cfg!(target_os = "macos");
+    let tokens: Vec<String> = trimmed
+        .split('+')
+        .map(|p| {
+            let clean = p.trim();
+            match clean.to_ascii_lowercase().as_str() {
+                "mod" | "primary" | "cmdorctrl" | "cmdorcontrol" => {
+                    if is_mac { "⌘" } else { "Ctrl" }.to_string()
+                }
+                "cmd" | "command" | "meta" | "super" | "win" => {
+                    if is_mac { "⌘" } else { "Win" }.to_string()
+                }
+                "ctrl" | "control" => {
+                    if is_mac { "⌃" } else { "Ctrl" }.to_string()
+                }
+                "alt" | "opt" | "option" => {
+                    if is_mac { "⌥" } else { "Alt" }.to_string()
+                }
+                "shift" => {
+                    if is_mac { "⇧" } else { "Shift" }.to_string()
+                }
+                other => {
+                    if let Some(rest) = other.strip_prefix("key") {
+                        rest.to_ascii_uppercase()
+                    } else if let Some(rest) = other.strip_prefix("digit") {
+                        rest.to_string()
+                    } else {
+                        clean.to_ascii_uppercase()
+                    }
+                }
+            }
+        })
+        .collect();
+    if is_mac {
+        tokens.join("")
+    } else {
+        tokens.join("+")
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -325,8 +378,19 @@ mod tests {
     fn parses_standard_and_aliased_hotkeys() {
         assert!(parse_hotkey_flexible("F9").is_some());
         assert!(parse_hotkey_flexible("F12").is_some());
+        assert!(parse_hotkey_flexible("Mod+Shift+K").is_some());
         assert!(parse_hotkey_flexible("Ctrl+Shift+K").is_some());
         assert!(parse_hotkey_flexible("Cmd+Shift+K").is_some());
         assert!(parse_hotkey_flexible("").is_none());
+    }
+
+    #[test]
+    fn formats_mod_hotkey_for_current_os() {
+        let formatted = format_hotkey_display("Mod+Shift+K");
+        if cfg!(target_os = "macos") {
+            assert_eq!(formatted, "⌘⇧K");
+        } else {
+            assert_eq!(formatted, "Ctrl+Shift+K");
+        }
     }
 }

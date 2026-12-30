@@ -1,8 +1,15 @@
 use crate::audio::SoundPlayer;
-use crate::config::{format_hex_color, parse_hex_color, AppConfig, ProfileConfig, ThemeMode};
+use crate::config::{
+    format_hex_color, parse_hex_color, AppConfig, PositionMode, ProfileConfig, ThemeMode,
+    TimerMode,
+};
+use crate::hotkeys;
 use crate::i18n::I18n;
+use crate::platform::{self, MonitorRect};
+use crate::tray::MenuAction;
 use eframe::egui;
 use std::path::Path;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -21,6 +28,7 @@ pub struct SettingsWindowState {
     pub active_tab: SettingsTab,
     pub saved_toast: Option<String>,
     pub confirm_close: bool,
+    pub about_icon_tex: Option<egui::TextureHandle>,
 }
 
 impl SettingsWindowState {
@@ -33,6 +41,7 @@ impl SettingsWindowState {
             active_tab: SettingsTab::General,
             saved_toast: None,
             confirm_close: false,
+            about_icon_tex: None,
         }
     }
 
@@ -90,6 +99,372 @@ pub fn resolve_visuals(mode: ThemeMode) -> egui::Visuals {
     }
 }
 
+pub struct ContextMenuState {
+    pub open: bool,
+    pub pos: egui::Pos2,
+    pub opened_at: Instant,
+    pub seen_focus: bool,
+    pub elevated: bool,
+    pub expand_position: bool,
+    pub expand_profiles: bool,
+}
+
+impl ContextMenuState {
+    pub fn closed() -> Self {
+        Self {
+            open: false,
+            pos: egui::pos2(100.0, 100.0),
+            opened_at: Instant::now(),
+            seen_focus: false,
+            elevated: false,
+            expand_position: false,
+            expand_profiles: false,
+        }
+    }
+
+    pub fn open_at(&mut self, pos: egui::Pos2) {
+        self.open = true;
+        self.pos = pos;
+        self.opened_at = Instant::now();
+        self.seen_focus = false;
+        self.elevated = false;
+        self.expand_position = false;
+        self.expand_profiles = false;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.seen_focus = false;
+        self.elevated = false;
+    }
+}
+
+/// Renders a non-blocking floating context menu viewport so the countdown overlay
+/// Keeps updating smoothly while the menu is open on both macOS and Windows.
+pub fn show_context_menu_viewport(
+    ctx: &egui::Context,
+    state: &mut ContextMenuState,
+    config: &AppConfig,
+    i18n: &I18n,
+    monitors: &[MonitorRect],
+    is_hidden: bool,
+) -> Option<MenuAction> {
+    if !state.open {
+        return None;
+    }
+
+    let is_dark = config.general.theme_mode != crate::config::ThemeMode::Light;
+
+    let menu_w = 175.0_f32;
+    let base_h = 272.0_f32;
+    let pos_extra = if state.expand_position {
+        4.0 * 23.0 + if monitors.len() > 1 {
+            4.0 + monitors.len() as f32 * 23.0
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let prof_extra = if state.expand_profiles {
+        config.profiles.len() as f32 * 23.0
+    } else {
+        0.0
+    };
+    let menu_h = (base_h + pos_extra + prof_extra).min(580.0);
+    let (clamped_x, clamped_y) =
+        platform::clamp_popup_position(state.pos.x, state.pos.y, menu_w, menu_h);
+
+    let title = "PPT Timer Menu";
+    let viewport_id = egui::ViewportId::from_hash_of("ppt_timer_context_menu");
+    let builder = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_decorations(false)
+        .with_always_on_top()
+        .with_active(true)
+        .with_resizable(false)
+        .with_transparent(true)
+        .with_has_shadow(true)
+        .with_inner_size([menu_w, menu_h])
+        .with_position([clamped_x, clamped_y]);
+
+    let mut chosen: Option<MenuAction> = None;
+    let mut should_close = false;
+
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        let visuals = resolve_visuals(config.general.theme_mode);
+        ui.ctx().set_visuals(visuals);
+
+        // Keep dynamic height / position in sync when expanding submenus
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(menu_w, menu_h)));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            clamped_x, clamped_y,
+        )));
+
+        if !state.elevated {
+            state.elevated = platform::elevate_popup_window(title);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        let (focused, esc, close_req) = ui.ctx().input(|i| {
+            (
+                i.viewport().focused.unwrap_or(false),
+                i.key_pressed(egui::Key::Escape),
+                i.viewport().close_requested(),
+            )
+        });
+        if focused {
+            state.seen_focus = true;
+        }
+        if esc
+            || close_req
+            || (state.seen_focus
+                && !focused
+                && state.opened_at.elapsed() > std::time::Duration::from_millis(150))
+        {
+            should_close = true;
+            return;
+        }
+
+        // Native menu container style
+        let frame_fill = if is_dark {
+            egui::Color32::from_rgba_premultiplied(32, 32, 32, 248)
+        } else {
+            egui::Color32::from_rgba_premultiplied(248, 248, 248, 248)
+        };
+        let frame_stroke = egui::Stroke::new(
+            1.0,
+            if is_dark {
+                egui::Color32::from_rgba_premultiplied(255, 255, 255, 32)
+            } else {
+                egui::Color32::from_rgba_premultiplied(0, 0, 0, 36)
+            },
+        );
+
+        let frame = egui::Frame::central_panel(ui.style())
+            .fill(frame_fill)
+            .stroke(frame_stroke)
+            .corner_radius(egui::CornerRadius::same(7))
+            .inner_margin(egui::Margin::symmetric(3, 4));
+
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+
+                    let sc_start = hotkeys::format_hotkey_display(&config.shortcuts.start_key);
+                    let sc_pause = hotkeys::format_hotkey_display(&config.shortcuts.pause_key);
+                    let sc_reset = hotkeys::format_hotkey_display(&config.shortcuts.reset_key);
+                    let sc_toggle = hotkeys::format_hotkey_display(&config.shortcuts.toggle_key);
+                    let sc_quit = hotkeys::format_hotkey_display(&config.shortcuts.quit_key);
+
+                    if menu_row(ui, i18n.t("start"), Some(&sc_start), is_dark) {
+                        chosen = Some(MenuAction::Start);
+                    }
+                    if menu_row(ui, i18n.t("pause"), Some(&sc_pause), is_dark) {
+                        chosen = Some(MenuAction::Pause);
+                    }
+                    if menu_row(ui, i18n.t("reset"), Some(&sc_reset), is_dark) {
+                        chosen = Some(MenuAction::Reset);
+                    }
+                    if menu_row(ui, i18n.t("custom_time"), None, is_dark) {
+                        chosen = Some(MenuAction::CustomTime);
+                    }
+
+                    menu_separator(ui, is_dark);
+
+                    let vis_label = if is_hidden {
+                        i18n.t("show_timer")
+                    } else {
+                        i18n.t("hide_timer")
+                    };
+                    if menu_row(ui, vis_label, Some(&sc_toggle), is_dark) {
+                        chosen = Some(MenuAction::ToggleVisibility);
+                    }
+
+                    menu_separator(ui, is_dark);
+
+                    let pos_indicator = if state.expand_position { "▾" } else { "▸" };
+                    if menu_row(ui, i18n.t("position"), Some(pos_indicator), is_dark) {
+                        state.expand_position = !state.expand_position;
+                    }
+                    if state.expand_position {
+                        let current_pos = config.status.position;
+                        let pos_options = [
+                            (i18n.t("pos_tl"), PositionMode::TopLeft),
+                            (i18n.t("pos_tr"), PositionMode::TopRight),
+                            (i18n.t("pos_bl"), PositionMode::BottomLeft),
+                            (i18n.t("pos_br"), PositionMode::BottomRight),
+                        ];
+                        for (label, mode) in pos_options {
+                            let mark = if current_pos.code() == mode.code() {
+                                "✓  "
+                            } else {
+                                "    "
+                            };
+                            if menu_row(ui, &format!("{mark}{label}"), None, is_dark) {
+                                chosen = Some(MenuAction::SetPosition(mode));
+                            }
+                        }
+                        if monitors.len() > 1 {
+                            for m in monitors {
+                                let mark = if config.status.last_monitor == m.index {
+                                    "✓  "
+                                } else {
+                                    "    "
+                                };
+                                let label = format!(
+                                    "{mark}{} {}: {} ({}x{})",
+                                    i18n.t("monitor"),
+                                    m.index + 1,
+                                    m.name,
+                                    m.width,
+                                    m.height
+                                );
+                                if menu_row(ui, &label, None, is_dark) {
+                                    chosen = Some(MenuAction::SetMonitor(m.index));
+                                }
+                            }
+                        }
+                    }
+
+                    let prof_indicator = if state.expand_profiles { "▾" } else { "▸" };
+                    if menu_row(ui, i18n.t("profiles"), Some(prof_indicator), is_dark) {
+                        state.expand_profiles = !state.expand_profiles;
+                    }
+                    if state.expand_profiles {
+                        for (idx, p) in config.profiles.iter().enumerate() {
+                            let mark = if idx == config.status.last_profile_index {
+                                "✓  "
+                            } else {
+                                "    "
+                            };
+                            let time_tag = if p.timer_mode == TimerMode::Stopwatch {
+                                "⏱".to_string()
+                            } else {
+                                let mins = p.duration_secs / 60;
+                                let secs = p.duration_secs % 60;
+                                if secs == 0 {
+                                    format!("{}m", mins)
+                                } else {
+                                    format!("{:02}:{:02}", mins, secs)
+                                }
+                            };
+                            if menu_row(ui, &format!("{mark}{} ({time_tag})", p.name), None, is_dark) {
+                                chosen = Some(MenuAction::SelectProfile(idx));
+                            }
+                        }
+                    }
+
+                    menu_separator(ui, is_dark);
+
+                    if menu_row(ui, i18n.t("settings"), None, is_dark) {
+                        chosen = Some(MenuAction::OpenSettings);
+                    }
+                    if menu_row(ui, i18n.t("reload"), None, is_dark) {
+                        chosen = Some(MenuAction::ReloadConfig);
+                    }
+
+                    menu_separator(ui, is_dark);
+
+                    if menu_row(ui, i18n.t("quit"), Some(&sc_quit), is_dark) {
+                        chosen = Some(MenuAction::Quit);
+                    }
+                });
+        });
+    });
+
+    if chosen.is_some() || should_close {
+        state.close();
+    }
+
+    chosen
+}
+
+fn menu_separator(ui: &mut egui::Ui, is_dark: bool) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 7.0), egui::Sense::hover());
+    let stroke_color = if is_dark {
+        egui::Color32::from_rgba_premultiplied(255, 255, 255, 24)
+    } else {
+        egui::Color32::from_rgba_premultiplied(0, 0, 0, 26)
+    };
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.min.x + 6.0, rect.center().y),
+            egui::pos2(rect.max.x - 6.0, rect.center().y),
+        ],
+        egui::Stroke::new(1.0, stroke_color),
+    );
+}
+
+fn menu_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    shortcut_or_arrow: Option<&str>,
+    is_dark: bool,
+) -> bool {
+    let row_h = 22.0_f32;
+    let w = ui.available_width();
+    let resp = ui.add_sized([w, row_h], |ui: &mut egui::Ui| {
+        let desired_size = egui::vec2(w, row_h);
+        let (rect, resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let is_hovered = resp.hovered();
+
+            if is_hovered {
+                // macOS Native Accent Blue highlight
+                let highlight_color = if is_dark {
+                    egui::Color32::from_rgb(10, 132, 255)
+                } else {
+                    egui::Color32::from_rgb(0, 114, 240)
+                };
+                let highlight_rect = rect.shrink2(egui::vec2(2.0, 0.0));
+                ui.painter().rect_filled(highlight_rect, 4.0, highlight_color);
+            }
+
+            let text_color = if is_hovered {
+                egui::Color32::WHITE
+            } else if is_dark {
+                egui::Color32::from_rgb(230, 230, 230)
+            } else {
+                egui::Color32::from_rgb(25, 25, 25)
+            };
+
+            let shortcut_color = if is_hovered {
+                egui::Color32::from_rgba_premultiplied(255, 255, 255, 225)
+            } else if is_dark {
+                egui::Color32::from_rgb(135, 135, 135)
+            } else {
+                egui::Color32::from_rgb(120, 120, 120)
+            };
+
+            ui.painter().text(
+                egui::pos2(rect.min.x + 8.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(12.0),
+                text_color,
+            );
+
+            if let Some(sc) = shortcut_or_arrow {
+                ui.painter().text(
+                    egui::pos2(rect.max.x - 8.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    sc,
+                    egui::FontId::proportional(11.0),
+                    shortcut_color,
+                );
+            }
+        }
+        resp
+    });
+    resp.clicked()
+}
+
 /// Renders the Settings window as an independent OS viewport.
 /// Returns `Some(updated_config)` if the user clicked Save.
 pub fn show_settings_viewport(
@@ -112,9 +487,13 @@ pub fn show_settings_viewport(
         .with_inner_size([740.0, 680.0])
         .with_min_inner_size([660.0, 580.0])
         .with_transparent(false)
-        .with_resizable(true);
+        .with_resizable(true)
+        .with_always_on_top();
 
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        platform::activate_app();
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+
         let visuals = resolve_visuals(state.draft.general.theme_mode);
         let panel_fill = visuals.panel_fill;
         ui.ctx().set_visuals(visuals);
@@ -261,7 +640,7 @@ pub fn show_settings_viewport(
                         SettingsTab::Alert => render_alert_tab(ui, state, i18n, sound),
                         SettingsTab::Hotkey => render_hotkey_tab(ui, state, i18n),
                         SettingsTab::About => {
-                            if render_about_tab(ui, i18n, config_path) {
+                            if render_about_tab(ui, state, i18n, config_path) {
                                 state.draft = AppConfig::default();
                                 state.selected_profile = 0;
                                 state.original = state.draft.clone();
@@ -357,6 +736,10 @@ fn render_general_tab(ui: &mut egui::Ui, state: &mut SettingsWindowState, i18n: 
             ui.checkbox(&mut state.draft.general.show_taskbar_icon, "");
             ui.end_row();
 
+            ui.label(i18n.t("lbl_show_taskbar_countdown"));
+            ui.checkbox(&mut state.draft.general.show_taskbar_countdown, "");
+            ui.end_row();
+
             ui.label(i18n.t("lbl_show_tooltip"));
             ui.checkbox(&mut state.draft.general.show_tooltip, "");
             ui.end_row();
@@ -376,8 +759,33 @@ fn render_appearance_tab(ui: &mut egui::Ui, state: &mut SettingsWindowState, i18
             ui.text_edit_singleline(&mut p.name);
             ui.end_row();
 
+            ui.label(i18n.t("lbl_timer_mode"));
+            let mode_lbl = match p.timer_mode {
+                TimerMode::Countdown => i18n.t("mode_countdown"),
+                TimerMode::Stopwatch => i18n.t("mode_stopwatch"),
+            };
+            egui::ComboBox::from_id_salt("timer_mode_combo")
+                .selected_text(mode_lbl)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut p.timer_mode,
+                        TimerMode::Countdown,
+                        i18n.t("mode_countdown"),
+                    );
+                    ui.selectable_value(
+                        &mut p.timer_mode,
+                        TimerMode::Stopwatch,
+                        i18n.t("mode_stopwatch"),
+                    );
+                });
+            ui.end_row();
+
+            let is_countdown = p.timer_mode == TimerMode::Countdown;
             ui.label(i18n.t("lbl_duration"));
-            ui.add(egui::DragValue::new(&mut p.duration_secs).range(1..=86400).speed(1.0));
+            ui.add_enabled(
+                is_countdown,
+                egui::DragValue::new(&mut p.duration_secs).range(1..=86400).speed(1.0),
+            );
             ui.end_row();
 
             ui.label(i18n.t("lbl_width"));
@@ -493,39 +901,69 @@ fn render_alert_tab(
 }
 
 fn render_hotkey_tab(ui: &mut egui::Ui, state: &mut SettingsWindowState, i18n: &I18n) {
+    let hotkey_row = |ui: &mut egui::Ui, label: &str, value: &mut String| {
+        ui.label(label);
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(value).desired_width(190.0));
+            let formatted = crate::hotkeys::format_hotkey_display(value);
+            if !formatted.is_empty() {
+                ui.weak(format!("→ {formatted}"));
+            }
+        });
+        ui.end_row();
+    };
+
     egui::Grid::new("hotkey_grid")
         .num_columns(2)
         .spacing([16.0, 10.0])
         .show(ui, |ui| {
-            ui.label(i18n.t("lbl_key_start"));
-            ui.text_edit_singleline(&mut state.draft.shortcuts.start_key);
-            ui.end_row();
-
-            ui.label(i18n.t("lbl_key_pause"));
-            ui.text_edit_singleline(&mut state.draft.shortcuts.pause_key);
-            ui.end_row();
-
-            ui.label(i18n.t("lbl_key_reset"));
-            ui.text_edit_singleline(&mut state.draft.shortcuts.reset_key);
-            ui.end_row();
-
-            ui.label(i18n.t("lbl_key_toggle"));
-            ui.text_edit_singleline(&mut state.draft.shortcuts.toggle_key);
-            ui.end_row();
-
-            ui.label(i18n.t("lbl_key_quit"));
-            ui.text_edit_singleline(&mut state.draft.shortcuts.quit_key);
-            ui.end_row();
+            hotkey_row(ui, i18n.t("lbl_key_start"), &mut state.draft.shortcuts.start_key);
+            hotkey_row(ui, i18n.t("lbl_key_pause"), &mut state.draft.shortcuts.pause_key);
+            hotkey_row(ui, i18n.t("lbl_key_reset"), &mut state.draft.shortcuts.reset_key);
+            hotkey_row(ui, i18n.t("lbl_key_toggle"), &mut state.draft.shortcuts.toggle_key);
+            hotkey_row(ui, i18n.t("lbl_key_quit"), &mut state.draft.shortcuts.quit_key);
         });
     ui.add_space(10.0);
     ui.weak(i18n.t("hotkey_hint"));
 }
 
-fn render_about_tab(ui: &mut egui::Ui, i18n: &I18n, config_path: &Path) -> bool {
-    ui.heading(format!("PPT Timer v{}", env!("CARGO_PKG_VERSION")));
-    ui.add_space(6.0);
-    ui.label(i18n.t("about_desc"));
-    ui.add_space(10.0);
+fn render_about_tab(
+    ui: &mut egui::Ui,
+    state: &mut SettingsWindowState,
+    i18n: &I18n,
+    config_path: &Path,
+) -> bool {
+    if state.about_icon_tex.is_none() {
+        let bytes = include_bytes!("../app_icon.ico");
+        if let Ok(img) = image::load_from_memory(bytes) {
+            let rgba = img.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            let tex = ui.ctx().load_texture(
+                "about_app_icon",
+                color_image,
+                egui::TextureOptions::LINEAR,
+            );
+            state.about_icon_tex = Some(tex);
+        }
+    }
+
+    ui.horizontal(|ui| {
+        if let Some(tex) = &state.about_icon_tex {
+            ui.add(
+                egui::Image::new(tex)
+                    .fit_to_exact_size(egui::vec2(56.0, 56.0))
+                    .corner_radius(12.0),
+            );
+            ui.add_space(10.0);
+        }
+        ui.vertical(|ui| {
+            ui.heading(format!("PPT Timer v{}", env!("CARGO_PKG_VERSION")));
+            ui.add_space(4.0);
+            ui.label(i18n.t("about_desc"));
+        });
+    });
+    ui.add_space(12.0);
     ui.label(format!("{}:", i18n.t("config_path_lbl")));
     ui.monospace(config_path.display().to_string());
     ui.add_space(14.0);

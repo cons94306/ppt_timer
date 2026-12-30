@@ -18,9 +18,35 @@ image = { version = "0.25", default-features = false, features = ["ico", "png"] 
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSApplication", "NSView", "NSResponder", "NSRunningApplication", "NSGraphics"] }
-objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSColor",
+    "NSControl",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSGraphics",
+    "NSPanel",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSText",
+    "NSTextField",
+    "NSView",
+    "NSWindow",
+    "objc2-core-graphics",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSDate",
+    "NSGeometry",
+    "NSObjCRuntime",
+    "NSRunLoop",
+    "NSString",
+    "NSTimer",
+] }
+objc2-core-foundation = { version = "0.3", features = ["CFURL"] }
+objc2-core-text = { version = "0.3", features = ["CTFontManager"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 eframe = "0.38.1"
@@ -38,6 +64,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

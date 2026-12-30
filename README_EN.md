@@ -30,11 +30,13 @@ Grab the latest build from the [Releases page](https://github.com/cons94306/ppt_
 ## ✨ Features
 
 * **🖥️ Native macOS & Windows Support**
-  * **macOS**: Standalone `PPT Timer.app` bundle configured with `NSWindow` (`NSPopUpMenuWindowLevel - 1`, `CanJoinAllSpaces`, `FullScreenAuxiliary`) to float reliably over fullscreen Keynote / PowerPoint presentations, with optional Dock icon toggle.
-  * **Windows**: Uses the `glow` rendering backend with Win32 `CreateRoundRectRgn` clipping for clean rounded transparency—no drop shadow, no top white line, and no black corners. Automatically scales monitor bounds for high-DPI displays so the timer stays on-screen.
-* **📋 Native OS Context Menu & Live Countdown**
-  * Both the timer right-click menu and the tray / menu bar menu use **native OS menus** so they look and behave seamlessly on macOS and Windows.
-  * A lightweight background ticker keeps the countdown updating smoothly while the **Settings** window is open. While a native modal context menu is displayed, the OS briefly pauses redraws, but monotonic `Instant` tracking keeps counting accurately in the background and catches up immediately when dismissed.
+  * **macOS**: Standalone `PPT Timer.app` bundle combining `NSScreenSaverWindowLevel`, `CanJoinAllSpaces`, `FullScreenAuxiliary`, and SkyLight space binding to float reliably across all Spaces and over fullscreen Keynote / PowerPoint presentations, with App Nap disabled and optional Dock icon toggle.
+  * **Windows**: Uses the `glow` rendering backend with Win32 `CreateRoundRectRgn` clipping, dark-mode context menu support, and automatic high-DPI monitor scaling.
+* **📋 Non-Blocking Floating Menu & Live Menu Bar Countdown**
+  * Uses a compact, non-blocking floating context menu so **the countdown keeps ticking smoothly while the menu is open**.
+  * Displays live countdown, pause (`⏸`), and overtime (`+00:05`) status in the menu bar / taskbar. On macOS, an independent main-runloop `NSTimer` keeps the status bar updated across Spaces, fullscreen apps, and hidden mode, and both left-click and right-click on the menu bar icon open the menu.
+* **⏱️ Countdown & Stopwatch Modes**
+  * Every profile can be configured as either **Countdown** or **Stopwatch** mode, ideal for speech rehearsals and Q&A timing.
 * **🔤 Embedded Google Noto Sans Font**
   * Ships with `NotoSans-Bold` / `NotoSans-Regular` built in for crisp digits with an **unslashed `0`** on both platforms—no system font installation required. Custom font names or font file paths are also supported.
 * **🎨 Customizable Appearance**
@@ -46,7 +48,7 @@ Grab the latest build from the [Releases page](https://github.com/cons94306/ppt_
 * **🔔 Built-In & Custom Audio Alerts**
   * Embeds `ring.wav` and supports custom `.wav` / `.mp3` / `.ogg` / `.flac` files for warning and finish alerts, with in-app preview playback.
 * **💾 Multiple Profiles & Safe Editing**
-  * Comes with `10 min`, `12 min`, `15 min`, `20 min`, and `10s Test` (timeout text in `#BC0F2A`). Supports add, delete, and **Move Up / Move Down** reordering.
+  * Comes with `10 min`, `12 min`, `15 min`, `20 min`, `Stopwatch (⏱)`, and `10s Test` (timeout text in `#BC0F2A`). Supports add, delete, and **Move Up / Move Down** reordering.
   * **Saving changes to the active profile preserves the running countdown**; the timer only resets when switching to a different profile.
   * Settings uses pinned **Save / Close** buttons and prompts for confirmation if closed with unsaved changes (Save & Close / Discard / Cancel).
   * Includes a **Reset to Defaults** button in the **About** tab.
@@ -61,8 +63,7 @@ Grab the latest build from the [Releases page](https://github.com/cons94306/ppt_
 
 ### 🖱️ Mouse Controls
 * **Left-click & drag**: Reposition the timer anywhere on screen (saved automatically as a manual position)
-* **Left double-click**: Quit the application
-* **Right-click timer** or **tray / menu bar icon**: Open the menu (Start / Pause / Reset / Custom Time / Show or Hide / Position / Profiles / Settings / Reload Config / Quit)
+* **Right-click timer** or **left/right-click tray / menu bar icon**: Open the menu (Start / Pause / Reset / Custom Time / Show or Hide / Position / Profiles / Settings / Reload Config / Quit)
 * **Hover**: Show active hotkey hint (can be toggled off in Settings)
 
 ### ⌨️ Default Global Hotkeys
@@ -91,7 +92,7 @@ Grab the latest build from the [Releases page](https://github.com/cons94306/ppt_
 | Background / Text Color | `#FFFFFF` / `#000000` |
 | Warning Threshold / Color | `0s` / `#000000` (color change off by default) |
 | Timeout Text Color | `#BC0F2A` |
-| Default Profiles | `10 min`, `12 min`, `15 min`, `20 min`, `10s Test` |
+| Default Profiles | `10 min`, `12 min`, `15 min`, `20 min`, `Stopwatch (⏱)`, `10s Test` |
 
 ---
 

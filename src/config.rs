@@ -4,6 +4,14 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum TimerMode {
+    #[default]
+    Countdown,
+    Stopwatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
     #[default]
     System,
@@ -46,6 +54,7 @@ pub struct GeneralConfig {
     pub theme_mode: ThemeMode,
     pub show_taskbar_icon: bool,
     pub show_tooltip: bool,
+    pub show_taskbar_countdown: bool,
 }
 
 impl Default for GeneralConfig {
@@ -55,6 +64,7 @@ impl Default for GeneralConfig {
             theme_mode: ThemeMode::System,
             show_taskbar_icon: true,
             show_tooltip: true,
+            show_taskbar_countdown: true,
         }
     }
 }
@@ -76,7 +86,7 @@ impl Default for ShortcutsConfig {
             pause_key: "F10".to_string(),
             reset_key: "F12".to_string(),
             toggle_key: "F7".to_string(),
-            quit_key: "Ctrl+Shift+K".to_string(),
+            quit_key: "Mod+Shift+K".to_string(),
         }
     }
 }
@@ -103,6 +113,7 @@ impl Default for StatusConfig {
 #[serde(default)]
 pub struct ProfileConfig {
     pub name: String,
+    pub timer_mode: TimerMode,
     pub duration_secs: u64,
     pub ahead_secs: u64,
     pub width: f32,
@@ -128,6 +139,7 @@ impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
             name: "Default".to_string(),
+            timer_mode: TimerMode::Countdown,
             duration_secs: 1200,
             ahead_secs: 0,
             width: 170.0,
@@ -177,6 +189,9 @@ impl Default for AppConfig {
         demo.opacity = 180;
         demo.play_finish_sound = true;
 
+        let mut stopwatch = ProfileConfig::with_name_and_duration("Stopwatch", 0);
+        stopwatch.timer_mode = TimerMode::Stopwatch;
+
         Self {
             general: GeneralConfig::default(),
             shortcuts: ShortcutsConfig::default(),
@@ -186,6 +201,7 @@ impl Default for AppConfig {
                 ProfileConfig::with_name_and_duration("12 min", 720),
                 ProfileConfig::with_name_and_duration("15 min", 900),
                 ProfileConfig::with_name_and_duration("20 min", 1200),
+                stopwatch,
                 demo,
             ],
         }
