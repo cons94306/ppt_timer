@@ -105,9 +105,30 @@ pub fn apply_tray_status_text(text: Option<&str>) {
             };
             let _ = tray.set_tooltip(Some(tooltip));
             #[cfg(target_os = "macos")]
-            let _ = tray.set_title(text);
+            {
+                let _ = tray.set_title(text);
+                apply_macos_monospaced_tray_font(tray);
+            }
         }
     });
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_monospaced_tray_font(tray: &TrayIcon) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSFont, NSFontWeightRegular};
+
+    if let Some(status_item) = tray.ns_status_item() {
+        unsafe {
+            let button: *mut AnyObject = msg_send![&*status_item, button];
+            if !button.is_null() {
+                let size = NSFont::menuBarFontOfSize(0.0).pointSize();
+                let font = NSFont::monospacedDigitSystemFontOfSize_weight(size, NSFontWeightRegular);
+                let _: () = msg_send![button, setFont: &*font];
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -160,7 +181,7 @@ impl TrayManager {
         is_hidden: bool,
     ) -> Self {
         let mut id_map = HashMap::new();
-        let menu = build_menu(config, i18n, monitors, is_hidden, &mut id_map);
+        let _menu = build_menu(config, i18n, monitors, is_hidden, &mut id_map);
 
         let icon = load_tray_icon();
         #[cfg(target_os = "macos")]
@@ -170,7 +191,7 @@ impl TrayManager {
             .with_tooltip("PPT Timer");
         #[cfg(not(target_os = "macos"))]
         let builder = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(_menu))
             .with_menu_on_left_click(true)
             .with_menu_on_right_click(true)
             .with_tooltip("PPT Timer");
@@ -180,6 +201,10 @@ impl TrayManager {
         }
 
         let tray_icon = builder.build().ok();
+        #[cfg(target_os = "macos")]
+        if let Some(tray) = &tray_icon {
+            apply_macos_monospaced_tray_font(tray);
+        }
         TRAY_ICON_HANDLE.with(|cell| {
             *cell.borrow_mut() = tray_icon;
         });
