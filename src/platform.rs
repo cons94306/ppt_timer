@@ -565,12 +565,10 @@ pub fn clamp_popup_position(raw_x: f32, raw_y: f32, width: f32, height: f32) -> 
 pub fn elevate_popup_window(title: &str) -> bool {
     #[cfg(target_os = "macos")]
     {
-        use objc2::runtime::AnyObject;
-        use objc2::{class, msg_send};
         use objc2_app_kit::{
-            NSApplication, NSColor, NSScreenSaverWindowLevel, NSWindowCollectionBehavior,
+            NSApplication, NSScreenSaverWindowLevel, NSWindowCollectionBehavior,
         };
-        use objc2_foundation::{MainThreadMarker, NSRect};
+        use objc2_foundation::MainThreadMarker;
 
         if let Some(mtm) = MainThreadMarker::new() {
             let app = NSApplication::sharedApplication(mtm);
@@ -583,43 +581,6 @@ pub fn elevate_popup_window(title: &str) -> bool {
                             | NSWindowCollectionBehavior::IgnoresCycle,
                     );
                     win.setHidesOnDeactivate(false);
-                    win.setOpaque(false);
-                    win.setBackgroundColor(Some(&NSColor::clearColor()));
-                    win.setHasShadow(true);
-
-                    // Attach native macOS frosted glass (NSVisualEffectView) behind contentView once
-                    unsafe {
-                        let content_view: *mut AnyObject = msg_send![&*win, contentView];
-                        if !content_view.is_null() {
-                            let superview: *mut AnyObject = msg_send![content_view, superview];
-                            let host = if !superview.is_null() { superview } else { content_view };
-                            let existing: *mut AnyObject = msg_send![host, viewWithTag: 94306_isize];
-                            if existing.is_null() {
-                                let bounds: NSRect = msg_send![content_view, bounds];
-                                let alloc: *mut AnyObject = msg_send![class!(NSVisualEffectView), alloc];
-                                let vev: *mut AnyObject = msg_send![alloc, initWithFrame: bounds];
-                                let _: () = msg_send![vev, setTag: 94306_isize];
-                                let _: () = msg_send![vev, setMaterial: 5_isize]; // NSVisualEffectMaterialMenu
-                                let _: () = msg_send![vev, setBlendingMode: 0_isize]; // BehindWindow
-                                let _: () = msg_send![vev, setState: 1_isize]; // Active
-                                let _: () = msg_send![vev, setAutoresizingMask: 18_usize]; // WidthSizable | HeightSizable
-                                let _: () = msg_send![vev, setWantsLayer: true];
-                                let layer: *mut AnyObject = msg_send![vev, layer];
-                                if !layer.is_null() {
-                                    let _: () = msg_send![layer, setCornerRadius: 10.0_f64];
-                                    let _: () = msg_send![layer, setMasksToBounds: true];
-                                }
-                                // Insert below content_view (-1 = NSWindowBelow)
-                                let _: () = msg_send![
-                                    host,
-                                    addSubview: vev,
-                                    positioned: -1_isize,
-                                    relativeTo: content_view
-                                ];
-                            }
-                        }
-                    }
-
                     skylight::pin_window_to_all_spaces(win.windowNumber());
                     win.makeKeyAndOrderFront(None);
                     return true;

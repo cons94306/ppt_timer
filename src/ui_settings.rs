@@ -227,14 +227,11 @@ pub fn show_context_menu_viewport(
             return;
         }
 
-        // Native macOS frosted glass menu container style (borderless, translucent)
-        #[cfg(target_os = "macos")]
-        let frame_fill = egui::Color32::TRANSPARENT;
-        #[cfg(not(target_os = "macos"))]
+        // Pure egui translucent frosted-look menu container (borderless, thin hairline separators)
         let frame_fill = if is_dark {
-            egui::Color32::from_rgba_premultiplied(36, 36, 38, 232)
+            egui::Color32::from_rgba_unmultiplied(40, 40, 44, 225)
         } else {
-            egui::Color32::from_rgba_premultiplied(246, 246, 248, 238)
+            egui::Color32::from_rgba_unmultiplied(245, 245, 248, 232)
         };
 
         let frame = egui::Frame::central_panel(ui.style())
